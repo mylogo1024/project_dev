@@ -71,6 +71,57 @@ test('capabilities report live capture only on darwin', async () => {
   const caps = await mirror.getCapabilities();
   assert.equal(caps.liveCapture, false);
   assert.equal(caps.screenshot, false);
+  assert.equal(caps.screenshotBackend, 'none');
+});
+
+test('prefers devicectl over idevicescreenshot and passes DEVELOPER_DIR', async () => {
+  const mirror = createIosMirror({
+    runTool: async (tool, args, options) => {
+      // iOS 17+ 未挂 DDI 时 idevicescreenshot 会失败，devicectl 自己会处理镜像挂载
+      assert.equal(tool, 'xcrun');
+      assert.deepEqual(args.slice(0, 4), ['devicectl', 'device', 'capture', 'screenshot']);
+      assert.equal(args[4], '--device');
+      assert.equal(args[5], 'UDID1');
+      assert.equal(args[6], '--destination');
+      fs.writeFileSync(args[7], Buffer.from('png-bytes'));
+      // xcode-select 指向 CommandLineTools 时必须显式给 DEVELOPER_DIR
+      assert.equal(options.env.DEVELOPER_DIR, '/Applications/Xcode.app/Contents/Developer');
+      return { stdout: '' };
+    },
+    detectTool: async () => ({ installed: true, path: '/opt/homebrew/bin/idevicescreenshot' }),
+    detectDevicectl: async () => ({
+      installed: true,
+      path: '/usr/bin/xcrun',
+      developerDir: '/Applications/Xcode.app/Contents/Developer'
+    }),
+    env: { PATH: '/usr/bin' },
+    platform: 'darwin'
+  });
+  const shot = await mirror.takeScreenshot('UDID1');
+  assert.match(shot.dataUrl, /^data:image\/png;base64,/);
+  assert.equal(Buffer.from(shot.dataUrl.split(',')[1], 'base64').toString(), 'png-bytes');
+  const caps = await mirror.getCapabilities();
+  assert.equal(caps.screenshot, true);
+  assert.equal(caps.screenshotBackend, 'devicectl');
+});
+
+test('falls back to idevicescreenshot when devicectl is not installed', async () => {
+  const calls = [];
+  const mirror = createIosMirror({
+    runTool: async (tool, args) => {
+      calls.push(tool);
+      fs.writeFileSync(args[2], Buffer.from('png-bytes'));
+      return { stdout: '' };
+    },
+    detectTool: async () => ({ installed: true, path: '/opt/homebrew/bin/idevicescreenshot' }),
+    detectDevicectl: async () => ({ installed: false, path: null, developerDir: '' }),
+    env: { PATH: '/usr/bin' },
+    platform: 'darwin'
+  });
+  await mirror.takeScreenshot('UDID1');
+  assert.deepEqual(calls, ['idevicescreenshot']);
+  const caps = await mirror.getCapabilities();
+  assert.equal(caps.screenshotBackend, 'idevicescreenshot');
 });
 
 test('getDeviceState tells whether the UDID is still plugged in', async () => {

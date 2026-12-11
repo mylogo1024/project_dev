@@ -11,6 +11,7 @@ const {
   classifyCaptureError,
   describeCaptureFailure,
   describeScreenshotFailure,
+  isDeveloperImageError,
   isRecoverableScreenshotError,
   planCaptureAttempts,
   scoreCaptureSource
@@ -100,4 +101,22 @@ test('tells apart an unplugged iPhone from a locked one', () => {
   // 探测失败（null）时按锁屏处理，两种提示都算可自愈
   assert.match(describeScreenshotFailure(null), /自动恢复/);
   assert.match(describeScreenshotFailure(false), /自动恢复/);
+});
+
+test('recognises the unmounted developer-image (DDI) screenshot failure', () => {
+  const ddi = new Error('idevicescreenshot 执行失败: Could not start screenshotr service: Invalid service. '
+    + 'Remember that you have to mount the Developer disk image on your device if you want to use the screenshotr service.');
+  assert.equal(isDeveloperImageError(ddi), true);
+  assert.equal(isDeveloperImageError('Could not start screenshotr service: Invalid service'), true);
+  assert.equal(isDeveloperImageError('No device found with udid ABC.'), false);
+  assert.equal(isDeveloperImageError(null), false);
+});
+
+test('the DDI failure wins over the connected/unplugged wording and gives next steps', () => {
+  const ddi = new Error('Could not start screenshotr service: Invalid service');
+  // 未挂镜像时 connected 可能是 false（idevice_id 也依赖镜像）——但提示必须是「去挂镜像」而不是「去插线」
+  const text = describeScreenshotFailure(false, ddi);
+  assert.match(text, /开发者磁盘镜像/);
+  assert.match(text, /Xcode/);
+  assert.doesNotMatch(text, /已断开连接/);
 });

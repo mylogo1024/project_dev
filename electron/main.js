@@ -22,6 +22,7 @@ const {
   describeIpaSignature,
   resignIpa
 } = require('./ios-resign');
+const { defaultGadgetDir, detectFridaVersion } = require('./frida-gadget');
 const { createDeviceFileManager } = require('./device-files');
 const { createPhoneDeviceInfo } = require('./phone-device-info');
 const { createDeviceActions, describeAction } = require('./device-actions');
@@ -271,7 +272,9 @@ const scrcpy = createScrcpyController({
   detectTool,
   env: toolEnv
 });
-const iosMirror = createIosMirror({ runTool, detectTool });
+// devicectl（Xcode/CoreDevice）截图优先于 idevicescreenshot：
+// iOS 17+ 未挂载开发者镜像时后者会失败，前者会自行处理镜像挂载。
+const iosMirror = createIosMirror({ runTool, detectTool, detectDevicectl, env: toolEnv });
 // iOS 设备控制（WebDriverAgent 后端）。会话是长生命周期对象，所以做成单例
 const iosControl = createIosControl();
 const deviceActions = createDeviceActions({ runTool, iosControl });
@@ -2684,6 +2687,13 @@ ipcMain.handle('inspect-provision', async (event, provisionPath) => {
   }
 });
 
+// DEBUG 模式要用到的 Frida Gadget：返回默认缓存目录和本机 frida 版本，
+// 界面据此提示「将自动下载 frida-gadget-x.y.z」，避免用户以为需要自己准备文件。
+ipcMain.handle('get-frida-gadget-info', async () => ({
+  dir: defaultGadgetDir(),
+  version: await detectFridaVersion()
+}));
+
 ipcMain.handle('resign-ipa', async (event, payload = {}) => {
   const sender = event?.sender;
   try {
@@ -3244,7 +3254,10 @@ function consumeLogOutput(session, text, flush = false) {
   }
   for (const line of lines) {
     if (!line.trim()) continue;
-    const log = parseLogLine(line, session.deviceType);
+    // console 模式：devicectl 把 App 的 stdout 原样桥接，行里没有 syslog 前缀
+    const log = session.mode === 'console'
+      ? parseConsoleLine(line)
+      : parseLogLine(line, session.deviceType);
     session.sequence += 1;
     queueLogForOwner(session, {
       ...log,
@@ -3294,13 +3307,13 @@ function createLogSession(owner, deviceId, deviceType) {
   return session;
 }
 
-function startLogChild(session, executable, args) {
+function startLogChild(session, executable, args, env = toolEnv) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let spawned = false;
     let child;
     try {
-      child = spawn(executable, args, { shell: false, env: toolEnv, windowsHide: true });
+      child = spawn(executable, args, { shell: false, env, windowsHide: true });
       session.child = child;
     } catch (error) {
       finalizeLogSession(session, { error });
@@ -3367,7 +3380,7 @@ ipcMain.handle('start-log-capture', (event, request) => queueLogTransition(async
   if (!request || typeof request !== 'object' || Array.isArray(request)) {
     throw new Error('启动日志捕获需要 { deviceId, deviceType }');
   }
-  const { deviceId, deviceType } = request;
+  const { deviceId, deviceType, mode, bundleId } = request;
   if (typeof deviceId !== 'string' || !deviceId.trim() || !['android', 'ios'].includes(deviceType)) {
     throw new Error('deviceId 必须是非空字符串，deviceType 必须是 android 或 ios');
   }
@@ -3378,16 +3391,42 @@ ipcMain.handle('start-log-capture', (event, request) => queueLogTransition(async
     await stopActiveLogSession(activeLogSession, 'restart');
   }
 
-  const tool = deviceType === 'android' ? 'adb' : 'idevicesyslog';
-  const executable = resolveTool(tool);
-  const args = deviceType === 'android'
-    ? ['-s', deviceId.trim(), 'logcat', '-v', 'time']
-    : ['-u', deviceId.trim(), '--no-colors', '-x'];
+  // iOS 有两种日志源：
+  // - syslog（默认，idevicesyslog）：只能抓 NSLog / os_log，抓不到 printf。
+  // - console（devicectl --console）：由 devicectl 重新启动 App 并桥接它的 stdout，
+  //   printf / NSLog / Unity 日志都能收到。代价是会先杀掉正在运行的实例再启动。
+  const consoleMode = deviceType === 'ios' && mode === 'console';
+  let executable;
+  let args;
+  let spawnEnv = toolEnv;
+  if (consoleMode) {
+    if (typeof bundleId !== 'string' || !bundleId.trim()) {
+      throw new Error('console 模式需要提供 bundleId（App 的 Bundle Identifier）');
+    }
+    const devicectl = await detectDevicectl();
+    if (!devicectl.installed) {
+      throw new Error('console 模式需要 Xcode 的 devicectl（请安装完整 Xcode）');
+    }
+    executable = 'xcrun';
+    args = [
+      'devicectl', 'device', 'process', 'launch', '--console',
+      '--terminate-existing', '--device', deviceId.trim(), bundleId.trim()
+    ];
+    // devicectl 只随完整 Xcode 提供；xcode-select 指向 CommandLineTools 时必须给 DEVELOPER_DIR
+    if (devicectl.developerDir) spawnEnv = { ...toolEnv, DEVELOPER_DIR: devicectl.developerDir };
+  } else {
+    const tool = deviceType === 'android' ? 'adb' : 'idevicesyslog';
+    executable = resolveTool(tool);
+    args = deviceType === 'android'
+      ? ['-s', deviceId.trim(), 'logcat', '-v', 'time']
+      : ['-u', deviceId.trim(), '--no-colors', '-x'];
+  }
   const session = createLogSession(owner, deviceId.trim(), deviceType);
+  session.mode = consoleMode ? 'console' : 'syslog';
   activeLogSession = session;
-  sendLogStatus(session, 'starting', { message: '正在启动日志捕获' });
+  sendLogStatus(session, 'starting', { message: consoleMode ? '正在通过 devicectl 启动 App 并捕获 stdout' : '正在启动日志捕获' });
   try {
-    return await startLogChild(session, executable, args);
+    return await startLogChild(session, executable, args, spawnEnv);
   } catch (error) {
     if (activeLogSession === session) activeLogSession = null;
     throw new Error(`启动日志捕获失败: ${error.message}`);
@@ -3403,6 +3442,33 @@ ipcMain.handle('stop-log-capture', (event, sessionId) => queueLogTransition(asyn
   const stopped = await stopActiveLogSession(session);
   return { success: true, stopped, sessionId };
 }));
+
+// devicectl --console 桥接的 App stdout：既可能有 NSLog 的
+// "2026-12-10 17:24:29.831 WLXQKR[69010:7985413] xxx" 前缀，也可能是裸 printf 行。
+function parseConsoleLine(line) {
+  // devicectl 自己的进度行不是 App 输出，单独标成 status
+  if (/^(Launched application with .* bundle identifier\.|Waiting for the application to terminate…|The app terminated with the exit code .*\.)$/.test(line.trim())) {
+    return { timestamp: new Date().toLocaleTimeString(), level: 'I', tag: 'devicectl', message: line.trim(), raw: line };
+  }
+  const nslog = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+([^\s\[]+)\[(\d+):[^\]]*\]\s?(.*)$/);
+  if (nslog) {
+    return {
+      timestamp: nslog[1],
+      level: 'I',
+      tag: nslog[2],
+      pid: nslog[3],
+      message: nslog[4]
+    };
+  }
+  // 裸 stdout（printf）：整行原样作为消息
+  return {
+    timestamp: new Date().toLocaleTimeString(),
+    level: 'I',
+    tag: 'stdout',
+    message: line,
+    raw: line
+  };
+}
 
 // 解析日志行
 function parseLogLine(line, deviceType) {

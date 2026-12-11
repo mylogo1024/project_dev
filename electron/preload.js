@@ -112,6 +112,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listCodeSignIdentities: () => ipcRenderer.invoke('list-codesign-identities'),
   inspectProvision: (provisionPath) => ipcRenderer.invoke('inspect-provision', provisionPath),
   resignIpa: (payload) => ipcRenderer.invoke('resign-ipa', payload),
+  getFridaGadgetInfo: () => ipcRenderer.invoke('get-frida-gadget-info'),
   // 重签名进度（解压 → 签名 N 个目标 → 重新打包）
   onResignProgress: (callback) => {
     const handler = (event, payload) => callback(payload);
@@ -195,8 +196,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ==================== 日志查看 ====================
   getLogDevices: (platform) => ipcRenderer.invoke('get-log-devices', platform),
   getAndroidApps: (deviceId) => ipcRenderer.invoke('get-android-apps', deviceId),
-  startLogCapture: (deviceId, deviceType) =>
-    ipcRenderer.invoke('start-log-capture', { deviceId, deviceType }),
+  // options: { mode?: 'syslog'|'console', bundleId?: string }
+  // iOS console 模式通过 devicectl --console 重启 App 并桥接 stdout（能抓 printf）。
+  startLogCapture: (deviceId, deviceType, options = {}) =>
+    ipcRenderer.invoke('start-log-capture', {
+      deviceId,
+      deviceType,
+      mode: options.mode,
+      bundleId: options.bundleId
+    }),
   stopLogCapture: (sessionId) => ipcRenderer.invoke('stop-log-capture', sessionId),
   onLogData: (callback) => {
     // 主进程只按批推送（log-data-batch，见 main.js 的 flushPendingLogs），这里逐条展开

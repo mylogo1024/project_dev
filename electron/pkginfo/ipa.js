@@ -98,6 +98,18 @@ const CAPABILITY_REQUIREMENTS = [
   { capability: '面容 ID', frameworks: ['LocalAuthentication.framework'], keys: ['NSFaceIDUsageDescription'] }
 ];
 
+/**
+ * 开发签名证书 / 开发描述文件的特征串。
+ * Apple Development（Xcode 11+）、iPhone Developer（旧版）、Mac Developer（小程序）
+ * 以及开发描述文件名里的 "iOS Team Provisioning Profile"。
+ */
+const DEVELOPMENT_SIGNING_HINTS = [
+  /Apple\s+Development/i,
+  /iPhone\s+Developer/i,
+  /Mac\s+Developer/i,
+  /iOS\s+Team\s+Provisioning/i
+];
+
 const BACKGROUND_MODES = {
   audio: '音频播放',
   location: '定位更新',
@@ -154,6 +166,13 @@ function parseIosPackage(filePath, options = {}) {
     report(56, '判定签名类型与证书链');
     const signing = buildSigningInfo(zip, appRoot, provision, entitlements, binary);
 
+    // ---------- 调试模式 ----------
+    report(60, '检测是否为 DEBUG（可调试）签名');
+    const debug = detectDebugMode(provision, entitlements, signing, binary);
+    if (debug.enabled) {
+      warnings.push('DEBUG 签名：get-task-allow = true，包体可被调试器附加');
+    }
+
     // ---------- 框架 / 动态库 ----------
     report(64, '扫描内嵌 Framework 与 dylib');
     const frameworks = buildFrameworks(zip, appRoot);
@@ -204,7 +223,7 @@ function parseIosPackage(filePath, options = {}) {
       signature: {
         signed: signing.signed,
         provision: {
-          get_task_allow: entitlements['get-task-allow'] === true,
+          get_task_allow: debug.enabled,
           provisions_all_devices: Boolean(provision?.ProvisionsAllDevices),
           expired: provision?.expired ?? null,
           expiration_date: provision?.ExpirationDate || null,
@@ -263,7 +282,7 @@ function parseIosPackage(filePath, options = {}) {
         signed: signing.signed,
         type: signing.signing_type,
         schemes: signing.schemes,
-        debug: entitlements['get-task-allow'] === true,
+        debug: debug.enabled,
         subject: signing.certificates[0]?.subject || '',
         issuer: signing.certificates[0]?.issuer || '',
         sha256: signing.certificates[0]?.sha256 || '',
@@ -459,6 +478,12 @@ function parseIosPackage(filePath, options = {}) {
         certificate_chain: signing.certificates,
         code_resources: frameworks.codeSignature,
         get_task_allow: entitlements['get-task-allow'] === true,
+        debug: debug.enabled,
+        debug_label: debug.label,
+        debug_reason: debug.reason,
+        debug_source: debug.source,
+        debug_evidence: debug.evidence,
+        debug_sources: debug.sources,
         aps_environment: entitlements['aps-environment'] || null,
         icloud: entitlements['com.apple.developer.icloud-container-identifiers']
           || entitlements['com.apple.developer.ubiquity-kvstore-identifier'] || null,
@@ -905,6 +930,96 @@ function buildSigningInfo(zip, appRoot, provision, entitlements, binary) {
       file_count: codeSignatureFiles.length,
       files: codeSignatureFiles.map((entry) => entry.name).slice(0, 20)
     }
+  };
+}
+
+// ==================== 调试模式检测 ====================
+
+/**
+ * 判定 IPA 是否为 DEBUG（可调试）签名。
+ *
+ * Android 侧看 android:debuggable，iOS 侧的等价开关是 entitlements 里的
+ * `get-task-allow = true`（允许调试器附加进程），这是唯一的硬判定依据。
+ * 其余信号只做辅助说明，不改变结论：
+ *   - 描述文件自身的 Entitlements 里是否有 get-task-allow；
+ *   - 签名证书是否为开发证书（Apple Development / iPhone Developer，NSC 缺省为无）；
+ *   - 描述文件是否绑定了 ProvisionedDevices（开发 / Ad Hoc 一定绑定设备）。
+ */
+function detectDebugMode(provision, entitlements, signing, binary) {
+  // 传进来的 entitlements 是描述文件 + 二进制 + xcent 的合并结果，无法区分来源，
+  // 这里单独读二进制里 CodeDirectory 内嵌的那份，才能判断「是否真的签进了包体」。
+  let signedEntitlements = null;
+  if (binary?.codeSignature?.entitlements_raw) {
+    try {
+      const parsed = parsePlist(Buffer.from(binary.codeSignature.entitlements_raw, 'utf8'));
+      if (parsed && typeof parsed === 'object') signedEntitlements = parsed;
+    } catch (_) { /* 解析失败按无签名 entitlements 处理 */ }
+  }
+
+  const getTaskAllow = signedEntitlements
+    ? signedEntitlements['get-task-allow'] === true
+    : entitlements['get-task-allow'] === true;
+  const provisionGetTaskAllow = provision?.Entitlements?.['get-task-allow'] === true;
+
+  const certificates = signing.certificates || [];
+  const certText = certificates
+    .map((cert) => `${cert.subject || ''} ${cert.subject_cn || ''} ${cert.issuer || ''}`)
+    .join('\n');
+  const hintText = `${certText}\n${provision?.Name || ''}`;
+  const developmentSigning = Boolean(hintText.trim()) && DEVELOPMENT_SIGNING_HINTS.some((pattern) => pattern.test(hintText));
+
+  const provisionName = provision?.Name || '';
+  const profileName = DEVELOPMENT_SIGNING_HINTS.some((pattern) => pattern.test(provisionName)) ? provisionName : null;
+  const boundDeviceCount = provision?.ProvisionedDevices ? provision.ProvisionedDevices.length : null;
+
+  const sources = {
+    get_task_allow: getTaskAllow,
+    signed_entitlements: Boolean(signedEntitlements),
+    provision_get_task_allow: provisionGetTaskAllow,
+    developer_certificate: developmentSigning,
+    provision_profile: profileName,
+    bound_device_count: boundDeviceCount,
+    signing_type: signing.signing_type,
+    code_signature_flags: binary?.codeSignature?.flag_names || []
+  };
+
+  const evidence = [];
+  if (getTaskAllow) evidence.push('entitlements: get-task-allow = true');
+  if (!getTaskAllow && provisionGetTaskAllow) evidence.push('描述文件: get-task-allow = true');
+  if (developmentSigning) {
+    const cert = certificates[0];
+    evidence.push(`开发签名: ${cert?.subject_cn || cert?.subject || profileName || '开发证书'}`);
+  }
+  if (sources.code_signature_flags.length) {
+    evidence.push(`代码签名标志: ${sources.code_signature_flags.join(', ')}`);
+  }
+  if (!getTaskAllow) evidence.push(`签名类型: ${signing.signing_type}`);
+
+  // 结论实际取自哪个键、哪个来源，明确写出来，避免「看的是描述文件还是二进制」的歧义
+  const source = getTaskAllow
+    ? (signedEntitlements ? '二进制内嵌 entitlements' : '合并后 entitlements')
+    : (provisionGetTaskAllow ? 'provision（未签入二进制）' : (provision ? 'provision（无 get-task-allow）' : '无描述文件'));
+
+  const enabled = getTaskAllow;
+
+  let reason;
+  if (enabled) {
+    reason = 'get-task-allow = true，包体允许调试器附加进程，属于 DEBUG 签名';
+  } else if (provisionGetTaskAllow) {
+    reason = '包体 entitlements 未开启 get-task-allow（描述文件里有，但未签进二进制），按 RELEASE 处理；如需调试附加需重签名';
+  } else if (developmentSigning) {
+    reason = '使用开发签名，但未开启 get-task-allow，不是 DEBUG 包；重签名时需显式写入该权限';
+  } else {
+    reason = 'get-task-allow 未开启，使用发布（App Store / Ad Hoc / Enterprise）签名，不可调试';
+  }
+
+  return {
+    enabled,
+    label: enabled ? 'DEBUG（可调试）' : 'RELEASE（不可调试）',
+    reason,
+    source,
+    evidence,
+    sources
   };
 }
 
@@ -1377,6 +1492,7 @@ module.exports = {
   parseProvision,
   buildEntitlements,
   buildSigningInfo,
+  detectDebugMode,
   buildFrameworks,
   buildIosResources,
   buildIosPermissions,

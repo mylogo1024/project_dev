@@ -2,6 +2,7 @@ node_modules
 dist
 dist-app
 build/*
+!build/appicon.png
 !build/icon.png
 !build/icon.ico
 !build/icon.icns

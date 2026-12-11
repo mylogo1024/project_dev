@@ -4,6 +4,7 @@ import {
   classifyCaptureError,
   describeCaptureFailure,
   describeScreenshotFailure,
+  isDeveloperImageError,
   isRecoverableScreenshotError,
   planCaptureAttempts
 } from '../lib/iosCapturePlan';
@@ -612,6 +613,12 @@ function IosMirror({ embedded = false, initialDevice = null }) {
 
     // 失败时查一次设备还在不在，用来区分「拔了」和「锁屏 / 链路抖动」
     const reportFailure = async (error) => {
+      // DDI 未挂载不会自愈，且处置方式（去挂镜像）和「拔线 / 锁屏」完全不同，
+      // 必须优先翻译成中文提示，否则用户只看到一串英文而不知道该做什么。
+      if (isDeveloperImageError(error)) {
+        setMessage({ type: 'error', text: describeScreenshotFailure(null, error) });
+        return;
+      }
       if (!isRecoverableScreenshotError(error)) {
         setMessage({ type: 'error', text: cleanIpcError(error, '截图失败') });
         return;

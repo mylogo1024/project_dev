@@ -53,6 +53,10 @@ function LogViewer({ initialDevice = null }) {
   const [deviceLoading, setDeviceLoading] = useState(true);
   const [deviceError, setDeviceError] = useState('');
   const [deviceReload, setDeviceReload] = useState(0);
+  // iOS 日志走 devicectl --console（重启 App 并桥接 stdout，能抓 printf/Unity 日志）；
+  // Android 无此概念，保持 false。
+  const [consoleMode, setConsoleMode] = useState(false);
+  const [iosBundleId, setIosBundleId] = useState('');
   const [captureState, setCaptureState] = useState('idle');
   const [captureMessage, setCaptureMessage] = useState(null);
   const [activeSessionId, setActiveSessionId] = useState('');
@@ -359,6 +363,11 @@ function LogViewer({ initialDevice = null }) {
       setCaptureMessage({ type: 'warning', text: '请先选择可用设备' });
       return;
     }
+    const useConsole = deviceType === 'ios' && consoleMode;
+    if (useConsole && !iosBundleId.trim()) {
+      setCaptureMessage({ type: 'warning', text: 'console 模式请填写 App 的 Bundle Identifier' });
+      return;
+    }
 
     const startToken = ++startTokenRef.current;
     pendingStartRef.current = { token: startToken, sessionId: '' };
@@ -369,7 +378,10 @@ function LogViewer({ initialDevice = null }) {
     setCaptureMessage({ type: 'info', text: '正在启动日志捕获...' });
 
     try {
-      const result = await window.electronAPI.startLogCapture(selectedDeviceId, deviceType);
+      const result = await window.electronAPI.startLogCapture(selectedDeviceId, deviceType, {
+        mode: useConsole ? 'console' : undefined,
+        bundleId: useConsole ? iosBundleId.trim() : undefined
+      });
       const sessionId = getSessionId(result);
       if (!sessionId) throw new Error('主进程未返回日志会话 ID');
       if (!mountedRef.current || pendingStartRef.current?.token !== startToken) {
@@ -585,6 +597,30 @@ function LogViewer({ initialDevice = null }) {
 
           {deviceType === 'android' && packagesError && (
             <span className="log-inline-error">{packagesError}</span>
+          )}
+
+          {deviceType === 'ios' && (
+            <label className="log-autoscroll" title="通过 devicectl --console 重启 App 并桥接 stdout，可抓 printf / Unity 日志；会先结束正在运行的实例">
+              <input
+                type="checkbox"
+                checked={consoleMode}
+                onChange={(event) => setConsoleMode(event.target.checked)}
+                disabled={captureActive}
+              />
+              console 模式
+            </label>
+          )}
+
+          {deviceType === 'ios' && consoleMode && (
+            <input
+              type="text"
+              className="log-select log-select-package"
+              value={iosBundleId}
+              onChange={(event) => setIosBundleId(event.target.value)}
+              placeholder="Bundle Identifier，如 com.wlxq.kr.ios"
+              disabled={captureActive}
+              aria-label="Bundle Identifier"
+            />
           )}
 
           <select

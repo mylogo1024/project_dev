@@ -119,10 +119,30 @@ export function isRecoverableScreenshotError(error) {
 }
 
 /**
+ * 截图失败是不是「开发者磁盘镜像（DDI）未挂载」。
+ *
+ * iOS 17+ 起 screenshotr 服务依赖设备上已挂载的 DDI，未挂载时 idevicescreenshot 会报
+ *   "Could not start screenshotr service: Invalid service / mount the Developer disk image"。
+ * 这条错误**不会自愈**，而且和「拔线 / 锁屏」的处置完全不同（要去挂镜像，不是去解锁），
+ * 必须单独识别出来，否则用户只能看到一串英文而不知道该做什么。
+ */
+export function isDeveloperImageError(error) {
+  const message = String(error?.message || error || '');
+  return /screenshotr service|invalid service|mount the developer disk image|developer disk image|developerdiskimage/i.test(message);
+}
+
+/**
  * 截图失败给用户看的话。
  * `connected` 由主进程查 idevice_id -l 得到：false 表示设备真的不在了。
+ * `error` 可选 —— 传入后能识别「开发者镜像未挂载」这类特定原因并给出对应处置。
  */
-export function describeScreenshotFailure(connected) {
+export function describeScreenshotFailure(connected, error) {
+  if (isDeveloperImageError(error)) {
+    return 'iPhone 的开发者磁盘镜像（DDI）未挂载，系统拒绝提供截图服务。'
+      + 'iOS 17+ 请用 Xcode 连接一次该设备（Xcode 15+ 会自动挂载镜像）后重试；'
+      + '也可以用 pymobiledevice3 挂载，或改走不需要镜像的通道：在 QuickTime 里新建影片录制以激活 USB 实时画面，'
+      + '或安装 WebDriverAgent 走设备端实时流。';
+  }
   if (connected === false) {
     return 'iPhone 已断开连接。重新插好数据线后画面会自动恢复。';
   }

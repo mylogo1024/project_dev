@@ -27,6 +27,7 @@ const COLUMNS = [
   { key: 'packed_by', title: '加固', width: 110 },
   { key: 'obfuscated', title: '混淆', width: 70 },
   { key: 'signature_type', title: '签名方式', width: 96 },
+  { key: 'signature_debug', title: '调试版', width: 70, align: 'center' },
   { key: 'risk_score', title: '风险分', width: 80, align: 'right', risk: true },
   { key: 'risk_label', title: '风险等级', width: 92 },
   { key: 'error', title: '解析错误', width: 240 }

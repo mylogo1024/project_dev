@@ -3510,6 +3510,50 @@ mark.search-highlight-active {
 
 .pi-sub-block { margin-bottom: 16px; }
 
+/* 2.5 调试模式结论 */
+.pi-debug-panel {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border: 1px solid #e8eaed;
+  border-left: 4px solid #dadce0;
+  border-radius: 10px;
+  background: #fafbfc;
+}
+
+.pi-debug-panel.is-debug { border-left-color: #f9ab00; background: #fffdf5; }
+.pi-debug-panel.is-release { border-left-color: #1e8e3e; background: #f6fbf7; }
+
+.pi-debug-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  color: #202124;
+}
+
+.pi-debug-panel-source {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: #9aa0a6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.pi-debug-panel-reason {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: #5f6368;
+  line-height: 1.6;
+}
+
+.pi-debug-panel-evidence {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #5f6368;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.6;
+}
+
 .pi-sub-title {
   font-size: 13px;
   font-weight: 700;

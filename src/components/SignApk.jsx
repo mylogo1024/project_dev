@@ -32,7 +32,18 @@ function SignApk({ config }) {
   const [p12Path, setP12Path] = useState('');
   const [p12Password, setP12Password] = useState('');
   const [bundleId, setBundleId] = useState('');
+  // 已选 IPA 的原始包名（来自包读取），用于输入框占位提示与「沿用原包名」展示
+  const [originalBundleId, setOriginalBundleId] = useState('');
   const [appName, setAppName] = useState('');
+  // 可选：DEBUG 模式 —— 重签名时给主包写入 get-task-allow，并把 Frida Gadget 注入 IPA
+  const [debugMode, setDebugMode] = useState(false);
+  // 是否额外注入 Frida Gadget。默认关闭：Gadget 在 iOS 26+ 上会在 dyld
+  // 初始化阶段被系统按代码签名策略收掉（进程 exit 0），导致装好后“一开就闪退”。
+  // 只写 get-task-allow 时包能正常运行，需要脚本调试时再单独开启。
+  const [injectGadget, setInjectGadget] = useState(false);
+  // Gadget 留空即自动按本机 frida 版本下载缓存；填了就用手动指定的这一份
+  const [gadgetPath, setGadgetPath] = useState('');
+  const [gadgetInfo, setGadgetInfo] = useState(null);
   const [v1, setV1] = useState(true);
   const [v2, setV2] = useState(true);
   const [v3, setV3] = useState(true);
@@ -93,6 +104,23 @@ function SignApk({ config }) {
     if (nextPath) setKeystorePath(nextPath);
   };
 
+  // 勾选 DEBUG 时才知道要显示哪种 Gadget 提示：本机 frida 版本决定自动下载的版本号
+  useEffect(() => {
+    if (platform !== 'ios' || !debugMode || !injectGadget || gadgetInfo) return undefined;
+    let cancelled = false;
+    window.electronAPI.getFridaGadgetInfo?.().then((info) => {
+      if (!cancelled && info) setGadgetInfo(info);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [platform, debugMode, injectGadget, gadgetInfo]);
+
+  const selectGadget = async () => {
+    const nextPath = await window.electronAPI.selectFiles({
+      filters: [{ name: 'Frida Gadget dylib', extensions: ['dylib'] }]
+    });
+    if (nextPath) setGadgetPath(nextPath);
+  };
+
   const selectIpa = async () => {
     const selector = window.electronAPI.selectFiles || window.electronAPI.selectAppPackage;
     const nextPath = await selector({
@@ -101,11 +129,21 @@ function SignApk({ config }) {
     if (!nextPath) return;
     setIpaPath(nextPath);
     setMessage(null);
+    // 换包后先清掉上一个包的预填值，避免把旧包名带到新包上
+    setBundleId('');
+    setOriginalBundleId('');
+    setAppName('');
     try {
       const info = await (window.electronAPI.getPackageInfo || window.electronAPI.getApkInfo)(nextPath);
-      if (info?.basic?.packageName) setBundleId(info.basic.packageName);
-      if (info?.basic?.appName) setAppName(info.basic.appName);
-    } catch (_) { /* 读不到包信息就不预填，用户仍可手输 */ }
+      // IPA 的包名在 basic.app.identifier（Android 才是 basic.packageName）
+      const nextBundleId = info?.basic?.app?.identifier || info?.basic?.packageName || '';
+      if (nextBundleId && nextBundleId !== '未知') {
+        setOriginalBundleId(nextBundleId);
+        setBundleId(nextBundleId);
+      }
+      const nextAppName = info?.basic?.app?.name || info?.basic?.appName || '';
+      if (nextAppName && nextAppName !== '未知') setAppName(nextAppName);
+    } catch (_) { /* 读不到包信息就不预填，留空即由主进程沿用包内原名 */ }
   };
 
   const selectProvision = async () => {
@@ -117,7 +155,8 @@ function SignApk({ config }) {
     try {
       const info = await window.electronAPI.inspectProvision(nextPath);
       setProvisionInfo(info);
-      if (info?.bundleId) setBundleId(info.bundleId);
+      // 只在用户没填包名时，才用描述文件里的 ID 兜底
+      if (info?.bundleId) setBundleId((current) => current.trim() ? current : info.bundleId);
     } catch (error) {
       setProvisionInfo(null);
       setMessage({ type: 'error', text: cleanIpcError(error) });
@@ -130,6 +169,7 @@ function SignApk({ config }) {
     });
     if (nextPath) setP12Path(nextPath);
   };
+
 
   const signAndroid = async () => {
     if (!apkPath) {
@@ -186,12 +226,7 @@ function SignApk({ config }) {
       setMessage({ type: 'error', text: '请选择证书，或导入 p12' });
       return;
     }
-    if (!bundleId.trim()) {
-      setMessage({ type: 'error', text: '请填写包名' });
-      return;
-    }
-    // APP 名称不校验：留空即沿用包内已有名称
-
+    // 包名与 APP 名称都不校验：留空即沿用包内原有的包名 / 名称
     setLoading(true);
     setMessage(null);
     setResignOutput(null);
@@ -204,7 +239,10 @@ function SignApk({ config }) {
         p12Path,
         p12Password,
         bundleId: bundleId.trim(),
-        appName: appName.trim()
+        appName: appName.trim(),
+        debug: debugMode,
+        debugGadget: debugMode && injectGadget,
+        gadgetPath
       });
       setMessage({ type: 'success', text: result.message });
 
@@ -227,8 +265,14 @@ function SignApk({ config }) {
         outputPath: result.outputPath || '',
         sourcePath: ipaPath,
         bundleId: result.bundleId || bundleId.trim(),
+        bundleIdReused: result.bundleIdReused === true,
         appName: result.appName || '',
         appNameReused: result.appNameReused === true,
+        debug: result.debug === true,
+        gadgetInjected: result.gadgetInjected === true,
+        gadgetVersion: result.gadgetVersion || '',
+        gadgetInteraction: result.gadgetInteraction || '',
+        gadgetScriptName: result.gadgetScriptName || '',
         sourceSignature,
         outputSignature
       });
@@ -418,12 +462,12 @@ function SignApk({ config }) {
           ) : null}
 
           <div className="form-group">
-            <label>包名（Bundle ID）</label>
+            <label>包名（Bundle ID，可选）</label>
             <input
               type="text"
               value={bundleId}
               onChange={(event) => setBundleId(event.target.value)}
-              placeholder="com.example.app"
+              placeholder={originalBundleId ? `留空则沿用原包名：${originalBundleId}` : '留空则沿用包内原有的包名'}
             />
           </div>
 
@@ -435,6 +479,90 @@ function SignApk({ config }) {
               onChange={(event) => setAppName(event.target.value)}
               placeholder="留空则沿用包内已有的名称"
             />
+          </div>
+
+          <div className="form-group">
+            <label>DEBUG 模式（可选）</label>
+            <div className="sign-scheme-checks">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={debugMode}
+                  onChange={(event) => setDebugMode(event.target.checked)}
+                  disabled={loading}
+                />
+                改写成 DEBUG 模式（写入 get-task-allow）
+              </label>
+              {debugMode && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={injectGadget}
+                    onChange={(event) => setInjectGadget(event.target.checked)}
+                    disabled={loading}
+                  />
+                  注入 Frida Gadget（iOS 26+ 会闪退，谨慎开启）
+                </label>
+              )}
+            </div>
+            <small className="decompile-hint">
+              默认关闭。开启后签名时写入 get-task-allow 权限，允许调试器附加，包可正常安装运行。
+              若还需在非越狱设备上跑 Frida 脚本，可再勾选「注入 Frida Gadget」，把 Gadget 打进
+              Frameworks/ 并由主程序加载。
+              <strong>
+                注意：iOS 26 / 27 起系统强制校验运行期可执行页签名，Gadget 会在启动初始化阶段
+                被系统收掉，表现为「打开就闪退 / 游戏中途退出」。遇到闪退请关闭 Gadget 选项重签。
+              </strong>
+            </small>
+            {debugMode && injectGadget && (
+              <div className="file-input-group" style={{ marginTop: 8 }}>
+                <input
+                  type="text"
+                  value={gadgetPath}
+                  readOnly
+                  placeholder={
+                    gadgetInfo?.version
+                      ? `留空自动下载 frida-gadget-${gadgetInfo.version}`
+                      : '留空需本机已安装 frida（按版本自动下载），或手动指定 dylib'
+                  }
+                />
+                <button className="btn btn-secondary" onClick={selectGadget} disabled={loading}>
+                  手动指定
+                </button>
+                {gadgetPath && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => setGadgetPath('')}
+                    disabled={loading}
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            )}
+            {debugMode && injectGadget && gadgetInfo?.version === '' && !gadgetPath && (
+              <small className="decompile-hint">
+                未检测到本机 frida 版本：请先 `pip install frida`（或 `brew install frida`），
+                或在上面手动指定一份 FridaGadget.dylib。
+              </small>
+            )}
+            {debugMode && injectGadget && (
+              <details className="decompile-hint" style={{ marginTop: 8 }}>
+                <summary>Frida Gadget 说明 / 已知限制</summary>
+                <div style={{ marginTop: 6, lineHeight: 1.7 }}>
+                  <p>
+                    Gadget 注入后，主程序会加载 <code>Frameworks/FridaGadget.dylib</code>；
+                    iOS 26 / 27 上该 dylib 会在启动初始化阶段被系统的代码签名强制策略收掉，
+                    进程无崩溃报告地直接退出（exit code 0）。实测同一份 IPA：
+                    不注入 Gadget 可稳定运行，注入后必闪退 —— 与反调试、重签方式无关。
+                  </p>
+                  <p>
+                    因此该选项仅适用于 <strong>iOS 18 及更低版本</strong>的未越狱设备。
+                    需要脚本调试时，建议改用「设备已越狱 / 已有 frida-server」或降级系统。
+                  </p>
+                </div>
+              </details>
+            )}
           </div>
 
           <div className="action-buttons">
@@ -506,7 +634,10 @@ function SignApk({ config }) {
             </div>
             <div className="resign-output__fact">
               <dt>包名</dt>
-              <dd>{resignOutput.bundleId}</dd>
+              <dd>
+                {resignOutput.bundleId}
+                {resignOutput.bundleIdReused && ' （沿用原包名）'}
+              </dd>
             </div>
             {resignOutput.appName && (
               <div className="resign-output__fact">
@@ -517,6 +648,16 @@ function SignApk({ config }) {
                 </dd>
               </div>
             )}
+            <div className="resign-output__fact">
+              <dt>DEBUG 模式</dt>
+              <dd>
+                {resignOutput.debug
+                  ? `已开启（get-task-allow = true）· ${resignOutput.gadgetInjected
+                    ? `已注入 Frida Gadget${resignOutput.gadgetVersion ? ` ${resignOutput.gadgetVersion}` : ''}`
+                    : '未注入 Frida Gadget'}`
+                  : '未开启'}
+              </dd>
+            </div>
           </dl>
 
           {resignOutput.outputSignature?.deviceIncluded === false && (

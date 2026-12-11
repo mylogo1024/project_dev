@@ -112,6 +112,11 @@ const FIELD_LABELS = {
   provision_name: '描述文件名', provision_team_name: '团队名称', provision_uuid: '描述文件 UUID',
   provision_platform: '描述文件平台', certificate_chain: '证书链', code_resources: 'CodeResources',
   get_task_allow: '允许调试（get-task-allow）', aps_environment: '推送环境', icloud: 'iCloud',
+  debug: '调试版', debug_label: '调试判定', debug_reason: '调试判定依据', debug_evidence: '判定证据',
+  debug_source: '判定来源', debug_sources: '判定明细',
+  provision_get_task_allow: '描述文件 get-task-allow', developer_certificate: '开发签名',
+  provision_profile: '开发描述文件', bound_device_count: '绑定设备数',
+  code_signature_flags: '代码签名标志',
   keychain_groups: 'Keychain 分组', binary: '二进制', code_signature: '代码签名',
   identifier: '标识', blob_count: 'Blob 数量', flags: '标志', flag_names: '标志名称',
   hash_type: '哈希类型', page_size: '页大小', code_slots: '代码槽', special_slots: '特殊槽',
@@ -674,6 +679,36 @@ function PrivacyFlags({ data }) {
   return <BoolGrid data={Object.fromEntries(present.map((k) => [k, data[k]]))} />;
 }
 
+/**
+ * 2.5 调试模式结论面板。
+ * Android 用 is_debug（APK 调试证书）/ debuggable，iOS 用 debug（get-task-allow）。
+ * 理由与证据字段只在 iOS 提供，其它平台只给结论。
+ */
+function DebugModePanel({ data }) {
+  const isIos = data?.debug_label != null;
+  const debug = typeof data?.debug === 'boolean' ? data.debug : data?.is_debug;
+  if (typeof debug !== 'boolean') return null;
+  const reason = data.debug_reason || (isIos
+    ? (debug ? 'get-task-allow = true，包体可被调试器附加' : 'get-task-allow 未开启')
+    : null);
+  const evidence = Array.isArray(data.debug_evidence) ? data.debug_evidence : [];
+  return (
+    <div className={`pi-debug-panel ${debug ? 'is-debug' : 'is-release'}`}>
+      <div className="pi-debug-panel-head">
+        <span className={`pi-sev ${debug ? 'pi-sev--high' : 'pi-sev--info'}`}>{debug ? 'DEBUG' : 'RELEASE'}</span>
+        <strong>{data.debug_label || (debug ? 'DEBUG（可调试）' : 'RELEASE（不可调试）')}</strong>
+        {isIos && data.debug_source ? <span className="pi-debug-panel-source">判定来源：{data.debug_source}</span> : null}
+      </div>
+      {reason ? <div className="pi-debug-panel-reason">{reason}</div> : null}
+      {evidence.length ? (
+        <ul className="pi-debug-panel-evidence">
+          {evidence.map((item) => <li key={item}>{item}</li>)}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 /** 分类主体 */
 function SectionBody({ sectionId, data }) {
   if (!isObj(data)) return <div className="pi-empty">该分类暂无数据</div>;
@@ -700,6 +735,7 @@ function SectionBody({ sectionId, data }) {
     <div className="pi-section-body">
       {/* 风险分类：先展示概览 */}
       {sectionId === '2.15' ? <RiskOverview data={data} /> : null}
+      {sectionId === '2.5' ? <DebugModePanel data={data} /> : null}
       {sectionId === '2.16' ? <PrivacyFlags data={data} /> : null}
       {sectionId === '2.17' ? <BoolGrid data={data.hardening} /> : null}
 

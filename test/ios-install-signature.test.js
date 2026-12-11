@@ -176,6 +176,23 @@ test('APP name is optional and does not block resigning', async () => {
   );
 });
 
+test('bundle id is optional and does not block resigning', async () => {
+  const { resignIpa } = require('../electron/ios-resign');
+  // 包名留空时不该报「请填写包名」，而是继续往下走 —— 由包内原包名兜底
+  await assert.rejects(
+    () => resignIpa({
+      ipaPath: '/tmp/definitely-not-here.ipa',
+      provisionPath: '/tmp/definitely-not-here.mobileprovision',
+      bundleId: ''
+    }),
+    (error) => {
+      assert.doesNotMatch(error.message, /请填写包名|Bundle ID/, '包名不该再是必填');
+      assert.match(error.message, /IPA 文件不存在/);
+      return true;
+    }
+  );
+});
+
 test('resigning reports progress stages', () => {
   const source = fs.readFileSync(path.join(ROOT, 'electron/ios-resign.js'), 'utf8');
   // 重签名要解压几百 MB、签上百个目标、再重新打包，必须分阶段上报
@@ -225,6 +242,35 @@ test('describeDeviceCoverage states each case without guessing', () => {
   assert.match(describe({ available: true, hasDeviceList: false, deviceCount: 0 }), /任意设备可装/);
   assert.match(describe({ available: true, hasDeviceList: true, deviceCount: 5 }), /无法比对/);
   assert.equal(describe(null), '读不出');
+});
+
+// ==================== DEBUG 模式（可选） ====================
+
+test('DEBUG mode is optional and writes get-task-allow when enabled', () => {
+  const resign = fs.readFileSync(path.join(ROOT, 'electron/ios-resign.js'), 'utf8');
+
+  // 默认必须是关闭的：只有显式传 true 才开启，避免改变既有重签名行为
+  assert.match(resign, /const debug = payload\.debug === true/,
+    'debug 默认关闭，只有显式传 true 才开启');
+
+  // 开启时给签名用的 entitlements 写入 get-task-allow（允许调试器附加）
+  assert.match(resign, /setPlistBool\(entitlementsPath, 'get-task-allow', true\)/,
+    '开启 DEBUG 时应写入 get-task-allow');
+
+  // 布尔写入要复用同一个 helper，且 -replace 失败要回落到 -insert
+  assert.match(resign, /function setPlistBool\(/, '应有 setPlistBool helper');
+  assert.match(resign, /-replace', key, '-bool'/, '先用 plutil -replace 写布尔');
+  assert.match(resign, /-insert', key, '-bool'/, '键不存在时回落 plutil -insert');
+
+  // 结果要回传 debug，界面才能如实告知是否已开启
+  assert.match(resign, /appNameReused: !appName,\s*debug/, '结果应回传 debug 状态');
+});
+
+test('the iOS form exposes an optional DEBUG toggle', () => {
+  const ui = fs.readFileSync(path.join(ROOT, 'src/components/SignApk.jsx'), 'utf8');
+  assert.match(ui, /DEBUG 模式（可选）/, '界面要有可选的 DEBUG 模式开关');
+  assert.match(ui, /get-task-allow/, '要说明开启后写入 get-task-allow');
+  assert.match(ui, /debug: debugMode/, '提交重签名时应带上 debug 选项');
 });
 
 
