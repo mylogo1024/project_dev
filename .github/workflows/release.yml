@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-mac:
     name: Build macOS
-    runs-on: macos-latest
+    runs-on: macos-14
     env:
       ELECTRON_BUILDER_SKIP_RELEASE: true
     steps:
@@ -33,7 +33,7 @@ jobs:
 
   build-win:
     name: Build Windows
-    runs-on: windows-latest
+    runs-on: windows-2022
     env:
       ELECTRON_BUILDER_SKIP_RELEASE: true
     steps:
@@ -54,7 +54,7 @@ jobs:
 
   build-linux:
     name: Build Linux
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     env:
       ELECTRON_BUILDER_SKIP_RELEASE: true
     steps:
