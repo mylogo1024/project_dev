@@ -12,7 +12,8 @@ permissions:
 jobs:
   build-mac:
     name: Build macOS
-    runs-on: macos-14
+    runs-on: macos-13
+    timeout-minutes: 40
     env:
       ELECTRON_BUILDER_SKIP_RELEASE: true
     steps:
@@ -34,6 +35,7 @@ jobs:
   build-win:
     name: Build Windows
     runs-on: windows-2022
+    timeout-minutes: 40
     env:
       ELECTRON_BUILDER_SKIP_RELEASE: true
     steps:
@@ -55,6 +57,7 @@ jobs:
   build-linux:
     name: Build Linux
     runs-on: ubuntu-22.04
+    timeout-minutes: 40
     env:
       ELECTRON_BUILDER_SKIP_RELEASE: true
     steps:
