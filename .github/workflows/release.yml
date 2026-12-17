@@ -10,6 +10,30 @@ permissions:
   contents: write
 
 jobs:
+  build-mac:
+    name: Build macOS
+    # macos-13 已于 2026-06-08 下线，改用当前有效的 arm64 镜像。
+    # 若 macos-15 池紧张，可换成 macos-14 / macos-26 / macos-latest。
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      ELECTRON_BUILDER_SKIP_RELEASE: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:mac
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mac
+          path: dist-app/*
+          if-no-files-found: error
+
   build-win:
     name: Build Windows
     runs-on: windows-2022
@@ -57,6 +81,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs:
+      - build-mac
       - build-win
       - build-linux
     runs-on: ubuntu-22.04
@@ -77,7 +102,6 @@ jobs:
           TAG="v${VERSION}"
           echo "Publishing release ${TAG}"
 
-          # 把各平台产物平铺到 dist-files/（文件名含空格也能正确处理）
           mkdir -p dist-files
           for d in releases/release-mac releases/release-win releases/release-linux; do
             if [ -d "$d" ]; then
@@ -88,10 +112,8 @@ jobs:
           echo "--- files to upload ---"
           ls -la dist-files/
 
-          # 删除同名旧 release（不存在则忽略）
           gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
 
-          # 用 glob 展开上传，避免文件名空格被 shell 拆分
           gh release create "$TAG" \
             --title "$TAG" \
             --generate-notes \
