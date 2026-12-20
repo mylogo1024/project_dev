@@ -2422,6 +2422,7 @@ textarea.plain-secret {
 }
 
 .log-inline-error { color: #c62828; }
+.log-inline-hint { color: #757575; font-size: 12px; }
 .log-inline-warn { color: #ef6c00; }
 .log-inline-msg.is-success { color: #2e7d32; }
 .log-inline-msg.is-error { color: #c62828; }

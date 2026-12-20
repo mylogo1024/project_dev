@@ -600,7 +600,7 @@ function LogViewer({ initialDevice = null }) {
           )}
 
           {deviceType === 'ios' && (
-            <label className="log-autoscroll" title="通过 devicectl --console 重启 App 并桥接 stdout，可抓 printf / Unity 日志；会先结束正在运行的实例">
+            <label className="log-autoscroll" title="通过 devicectl --console 启动 App 并桥接 stdout，可抓 printf / Unity 日志。注意：每次开始捕获都会先结束旧进程再启动新实例（新 PID），停止捕获会关闭 App">
               <input
                 type="checkbox"
                 checked={consoleMode}
@@ -609,6 +609,10 @@ function LogViewer({ initialDevice = null }) {
               />
               console 模式
             </label>
+          )}
+
+          {deviceType === 'ios' && consoleMode && (
+            <span className="log-inline-hint">每次开始捕获都会重启 App（新进程）</span>
           )}
 
           {deviceType === 'ios' && consoleMode && (
